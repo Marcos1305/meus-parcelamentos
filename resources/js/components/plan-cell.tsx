@@ -1,7 +1,7 @@
 import { router } from '@inertiajs/react';
 import { Check } from 'lucide-react';
 import { useState } from 'react';
-import { formatBRL, parseBRLToCents } from '@/lib/currency';
+import { formatBRL, maskBRLInput, parseBRLToCents } from '@/lib/currency';
 import { cn } from '@/lib/utils';
 
 type PlanCellProps = {
@@ -26,15 +26,7 @@ export function PlanCell({
     const [draft, setDraft] = useState(() => formatBRL(valueCents));
 
     function commit() {
-        const trimmed = draft.trim();
-
-        if (trimmed !== '' && !/\d/.test(trimmed)) {
-            setDraft(formatBRL(valueCents));
-
-            return;
-        }
-
-        const next = trimmed === '' ? null : parseBRLToCents(trimmed);
+        const next = draft === '' ? null : parseBRLToCents(draft);
 
         if (next === valueCents) {
             return;
@@ -77,7 +69,7 @@ export function PlanCell({
         <td className="group relative p-0">
             <input
                 value={draft}
-                onChange={(event) => setDraft(event.target.value)}
+                onChange={(event) => setDraft(maskBRLInput(event.target.value))}
                 onBlur={commit}
                 inputMode="numeric"
                 aria-label={label}

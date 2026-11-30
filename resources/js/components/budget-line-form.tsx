@@ -1,9 +1,10 @@
 import { useForm } from '@inertiajs/react';
 import { Plus } from 'lucide-react';
+import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { parseBRLToCents } from '@/lib/currency';
+import { maskBRLInput, parseBRLToCents } from '@/lib/currency';
 import planRoute from '@/routes/plan';
 
 /**
@@ -16,13 +17,17 @@ export function BudgetLineForm() {
         name: '',
         default_amount_cents: 0,
     });
+    const [amount, setAmount] = useState('');
 
     function submit(event: FormEvent) {
         event.preventDefault();
 
         form.post(planRoute.lines.store().url, {
             preserveScroll: true,
-            onSuccess: () => form.reset('name', 'default_amount_cents'),
+            onSuccess: () => {
+                form.reset('name', 'default_amount_cents');
+                setAmount('');
+            },
         });
     }
 
@@ -35,13 +40,16 @@ export function BudgetLineForm() {
                 className="h-8 w-48"
             />
             <Input
-                defaultValue=""
-                onChange={(event) =>
+                value={amount}
+                onChange={(event) => {
+                    const masked = maskBRLInput(event.target.value);
+
+                    setAmount(masked);
                     form.setData(
                         'default_amount_cents',
-                        parseBRLToCents(event.target.value),
-                    )
-                }
+                        parseBRLToCents(masked),
+                    );
+                }}
                 placeholder="Valor estimado"
                 inputMode="numeric"
                 className="h-8 w-36"
