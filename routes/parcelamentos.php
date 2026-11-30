@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\CardController;
+use App\Http\Controllers\ExportForAiController;
 use App\Http\Controllers\ExportHistoryController;
 use App\Http\Controllers\HistoryController;
 use App\Http\Controllers\InvoiceImportController;
@@ -29,4 +30,6 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     Route::get('historico', [HistoryController::class, 'index'])->name('history.index');
     Route::get('historico/exportar', ExportHistoryController::class)->name('history.export');
+
+    Route::get('exportar-para-ia', ExportForAiController::class)->name('ai-export');
 });

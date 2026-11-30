@@ -1,3 +1,5 @@
+const MAX_INPUT_DIGITS = 9;
+
 const BRL = new Intl.NumberFormat('pt-BR', {
     style: 'currency',
     currency: 'BRL',
@@ -39,6 +41,18 @@ export function parseBRLToCents(input: string): number {
     const digits = input.replace(/\D/g, '');
 
     return digits === '' ? 0 : Number.parseInt(digits, 10);
+}
+
+/**
+ * Os dígitos entram pela direita, como numa maquininha: "1234" vira
+ * "R$ 12,34". Campo vazio continua vazio, porque vazio significa "sem valor
+ * próprio" e é diferente de "R$ 0,00". O limite de dígitos existe para não
+ * estourar o unsignedInteger das colunas de centavos.
+ */
+export function maskBRLInput(input: string): string {
+    const digits = input.replace(/\D/g, '').slice(0, MAX_INPUT_DIGITS);
+
+    return digits === '' ? '' : formatBRL(Number.parseInt(digits, 10));
 }
 
 export function formatMonthLabel(iso: string): string {

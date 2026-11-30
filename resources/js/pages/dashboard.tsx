@@ -4,6 +4,7 @@ import {
     CreditCard,
     FileUp,
     ListChecks,
+    Sparkles,
     Wallet,
 } from 'lucide-react';
 import InvoiceImportController from '@/actions/App/Http/Controllers/InvoiceImportController';
@@ -17,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatBRL, formatDate, formatMonthLabel } from '@/lib/currency';
 import { cn } from '@/lib/utils';
-import { dashboard } from '@/routes';
+import { aiExport, dashboard } from '@/routes';
 import cards from '@/routes/cards';
 import history from '@/routes/history';
 import spending from '@/routes/spending';
@@ -116,6 +117,11 @@ export default function Dashboard({
                         <Button variant="outline" asChild>
                             <a href={history.export().url}>
                                 Exportar relatório
+                            </a>
+                        </Button>
+                        <Button variant="outline" asChild>
+                            <a href={aiExport().url}>
+                                <Sparkles /> Exportar para IA
                             </a>
                         </Button>
                         {invoiceImportAvailable && (
