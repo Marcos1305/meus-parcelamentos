@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Actions\BuildSpendingBreakdown;
 use App\Enums\ExpenseCategory;
+use App\Http\Requests\ShowSpendingRequest;
 use App\Http\Requests\UpdateExpenseCategoryRequest;
 use App\Jobs\CategorizeExpensesJob;
 use App\Models\CashPurchase;
@@ -16,8 +17,11 @@ use Inertia\Response;
 
 class SpendingController extends Controller
 {
-    public function index(Request $request, BuildSpendingBreakdown $buildSpendingBreakdown): Response
+    public function index(ShowSpendingRequest $request, BuildSpendingBreakdown $buildSpendingBreakdown): Response
     {
+        $from = $request->validated('de');
+        $until = $request->validated('ate');
+
         return Inertia::render('spending/index', [
             'breakdown' => $buildSpendingBreakdown->handle(
                 $request->user(),
@@ -26,6 +30,8 @@ class SpendingController extends Controller
                 search: $this->search($request),
                 sort: $this->sort($request),
                 direction: $this->direction($request),
+                from: is_string($from) ? CarbonImmutable::parse($from) : null,
+                until: is_string($until) ? CarbonImmutable::parse($until) : null,
             ),
             'categories' => array_map(
                 fn (ExpenseCategory $category): array => [

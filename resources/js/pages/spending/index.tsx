@@ -7,6 +7,7 @@ import { EmptyState } from '@/components/empty-state';
 import { SortableHeader } from '@/components/sortable-header';
 import type { SortDirection } from '@/components/sortable-header';
 import { SpendingExportDialog } from '@/components/spending-export-dialog';
+import { SpendingPeriodFilter } from '@/components/spending-period-filter';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -25,11 +26,13 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { formatBRL, formatDate, formatMonthLabel } from '@/lib/currency';
+import { monthBounds } from '@/lib/period';
 import spending from '@/routes/spending';
 import type {
     ExpenseCategoryOption,
     SpendingBreakdown,
     SpendingEntry,
+    SpendingPeriod,
 } from '@/types';
 import { UNCATEGORIZED_CATEGORY_KEY } from '@/types/parcelamentos';
 
@@ -61,22 +64,39 @@ const SPENDING_SORT_DEFAULTS: Record<string, SortDirection> = {
     categoria: 'asc',
 };
 
+type SpendingQueryState = {
+    month: string;
+    period: SpendingPeriod | null;
+    categories: string[];
+    search: string;
+    sort: string;
+    direction: SortDirection;
+};
+
 /**
- * Mes, filtro de categoria, busca e ordenacao vivem juntos na url e cada um
- * sobrevive a troca dos outros: navegar de mes preserva `categorias`, `busca`
- * e a ordenacao, e marcar/desmarcar um chip preserva `mes`, `busca` e a
- * ordenacao. Omitir `categorias` e `busca` quando vazios (em vez de mandar
- * uma string vazia), e `ordem`/`direcao` quando sao o default valor/desc,
- * mantem a url limpa no caso comum de "sem filtro, sem ordenacao custom".
+ * Mes, periodo, filtro de categoria, busca e ordenacao vivem juntos na url e
+ * cada um sobrevive a troca dos outros: navegar de mes preserva `categorias`,
+ * `busca` e a ordenacao, e marcar/desmarcar um chip preserva `mes`, o
+ * periodo, `busca` e a ordenacao. O `mes` segue na url com o periodo ativo
+ * para que "voltar ao mes" volte ao mes de antes. Omitir `categorias` e
+ * `busca` quando vazios (em vez de mandar uma string vazia), e
+ * `ordem`/`direcao` quando sao o default valor/desc, mantem a url limpa no
+ * caso comum de "sem filtro, sem ordenacao custom".
  */
-function spendingQuery(
-    targetMonth: string,
-    activeCategories: string[],
-    search: string,
-    sort: string,
-    direction: SortDirection,
-): Record<string, string> {
+function spendingQuery({
+    month: targetMonth,
+    period,
+    categories: activeCategories,
+    search,
+    sort,
+    direction,
+}: SpendingQueryState): Record<string, string> {
     const query: Record<string, string> = { mes: targetMonth };
+
+    if (period !== null) {
+        query.de = period.from;
+        query.ate = period.until;
+    }
 
     if (activeCategories.length > 0) {
         query.categorias = activeCategories.join(',');
@@ -97,6 +117,7 @@ function spendingQuery(
 export default function Spending({ breakdown, categories }: SpendingProps) {
     const {
         month,
+        period,
         entries,
         uncategorized_count: uncategorizedCount,
         uncategorized_total_cents: uncategorizedTotalCents,
@@ -109,6 +130,15 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
     } = breakdown;
 
     const isFiltered = activeCategories.length > 0;
+    const scopeLabel = period === null ? 'mês' : 'período';
+    const queryState: SpendingQueryState = {
+        month,
+        period,
+        categories: activeCategories,
+        search,
+        sort,
+        direction,
+    };
     // Sob busca a lista pode estar vazia com o mes cheio: o backend estreita
     // so `entries` e preserva `categories` e os `uncategorized_*` do mes
     // inteiro. Quem decide se o grafico de categorias e o alerta de "sem
@@ -132,6 +162,8 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
     const includeUncategorizedInTrend =
         !isFiltered || activeCategories.includes(NO_CATEGORY);
 
+    const visiblePeriod = period ?? monthBounds(month);
+
     const [term, setTerm] = useState(search);
 
     // O termo aparado e o que vai para a url em qualquer caminho de
@@ -147,9 +179,11 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
     // de valores primitivos: fosse o array, cada resposta reagendaria o
     // debounce.
     const activeCategoriesRef = useRef(activeCategories);
+    const periodRef = useRef(period);
 
     useEffect(() => {
         activeCategoriesRef.current = activeCategories;
+        periodRef.current = period;
     });
 
     const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -166,13 +200,14 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
         const timer = setTimeout(() => {
             router.get(
                 spending.index({
-                    query: spendingQuery(
+                    query: spendingQuery({
                         month,
-                        activeCategoriesRef.current,
-                        trimmedTerm,
+                        period: periodRef.current,
+                        categories: activeCategoriesRef.current,
+                        search: trimmedTerm,
                         sort,
                         direction,
-                    ),
+                    }),
                 }).url,
                 {},
                 { preserveState: true, replace: true },
@@ -203,16 +238,18 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
         [],
     );
 
-    function goToMonth(target: string) {
+    function spendingHref(overrides: Partial<SpendingQueryState>): string {
         return spending.index({
-            query: spendingQuery(
-                target,
-                activeCategories,
-                trimmedTerm,
-                sort,
-                direction,
-            ),
-        });
+            query: spendingQuery({
+                ...queryState,
+                search: trimmedTerm,
+                ...overrides,
+            }),
+        }).url;
+    }
+
+    function goToMonth(target: string) {
+        return spendingHref({ month: target });
     }
 
     function toggleCategoryFilter(category: string): string {
@@ -220,9 +257,7 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
             ? activeCategories.filter((value) => value !== category)
             : [...activeCategories, category];
 
-        return spending.index({
-            query: spendingQuery(month, next, trimmedTerm, sort, direction),
-        }).url;
+        return spendingHref({ categories: next });
     }
 
     function sortHref(column: string) {
@@ -233,15 +268,7 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
                     : 'asc'
                 : (SPENDING_SORT_DEFAULTS[column] ?? 'asc');
 
-        return spending.index({
-            query: spendingQuery(
-                month,
-                activeCategories,
-                trimmedTerm,
-                column,
-                next,
-            ),
-        }).url;
+        return spendingHref({ sort: column, direction: next });
     }
 
     function changeCategory(entry: SpendingEntry, value: string) {
@@ -267,33 +294,43 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
                     </h1>
 
                     <div className="flex flex-wrap items-center gap-3">
-                        <SpendingExportDialog month={month} />
+                        <SpendingExportDialog defaultPeriod={visiblePeriod} />
 
-                        <div className="flex items-center gap-1">
-                            <Button variant="outline" size="icon" asChild>
-                                <Link
-                                    href={goToMonth(shiftMonth(month, -1))}
-                                    prefetch
-                                    aria-label="Mês anterior"
-                                >
-                                    ‹
-                                </Link>
-                            </Button>
-                            <span className="min-w-36 text-center text-sm font-medium capitalize">
-                                {formatMonthLabel(month)}
-                            </span>
-                            <Button variant="outline" size="icon" asChild>
-                                <Link
-                                    href={goToMonth(shiftMonth(month, 1))}
-                                    prefetch
-                                    aria-label="Próximo mês"
-                                >
-                                    ›
-                                </Link>
-                            </Button>
-                        </div>
+                        {period === null && (
+                            <div className="flex items-center gap-1">
+                                <Button variant="outline" size="icon" asChild>
+                                    <Link
+                                        href={goToMonth(shiftMonth(month, -1))}
+                                        prefetch
+                                        aria-label="Mês anterior"
+                                    >
+                                        ‹
+                                    </Link>
+                                </Button>
+                                <span className="min-w-36 text-center text-sm font-medium capitalize">
+                                    {formatMonthLabel(month)}
+                                </span>
+                                <Button variant="outline" size="icon" asChild>
+                                    <Link
+                                        href={goToMonth(shiftMonth(month, 1))}
+                                        prefetch
+                                        aria-label="Próximo mês"
+                                    >
+                                        ›
+                                    </Link>
+                                </Button>
+                            </div>
+                        )}
                     </div>
                 </div>
+
+                <SpendingPeriodFilter
+                    key={`${visiblePeriod.from}-${visiblePeriod.until}`}
+                    defaultPeriod={visiblePeriod}
+                    isActive={period !== null}
+                    hrefFor={(next) => spendingHref({ period: next })}
+                    clearHref={spendingHref({ period: null })}
+                />
 
                 <CategoryFilterChips
                     options={availableCategories}
@@ -316,14 +353,16 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
                                 ? 'Nenhum gasto casa com a busca'
                                 : isFiltered
                                   ? 'Nenhum gasto nas categorias selecionadas'
-                                  : 'Nenhum gasto neste mês'
+                                  : `Nenhum gasto neste ${scopeLabel}`
                         }
                         description={
                             search !== ''
-                                ? 'Os gráficos continuam mostrando o mês inteiro. Limpe a busca para ver a lista completa.'
+                                ? `Os gráficos continuam mostrando o ${scopeLabel} inteiro. Limpe a busca para ver a lista completa.`
                                 : isFiltered
-                                  ? 'Ajuste os filtros acima ou troque de mês para ver outros gastos.'
-                                  : 'A análise por categoria começa depois da primeira importação de fatura.'
+                                  ? `Ajuste os filtros acima ou troque de ${scopeLabel} para ver outros gastos.`
+                                  : period !== null
+                                    ? 'Nenhuma compra feita entre essas datas. Ajuste o período ou volte ao mês.'
+                                    : 'A análise por categoria começa depois da primeira importação de fatura.'
                         }
                     />
                 )}
@@ -372,15 +411,15 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
                                     <CardDescription>
                                         Subtotal das categorias selecionadas:{' '}
                                         {formatBRL(filteredTotalCents)}. Não é o
-                                        total do mês.
+                                        total do {scopeLabel}.
                                     </CardDescription>
                                 )}
                             </CardHeader>
                             <CardContent>
                                 {breakdown.categories.length === 0 ? (
                                     <p className="text-sm text-muted-foreground">
-                                        Nenhum gasto categorizado neste mês
-                                        ainda.
+                                        Nenhum gasto categorizado neste{' '}
+                                        {scopeLabel} ainda.
                                     </p>
                                 ) : (
                                     <CategoryBreakdownChart
@@ -393,11 +432,21 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
 
                     <Card>
                         <CardHeader>
-                            <CardTitle>Últimos 12 meses</CardTitle>
+                            <CardTitle>
+                                {period === null
+                                    ? 'Últimos 12 meses'
+                                    : 'Meses do período'}
+                            </CardTitle>
+                            {period !== null && (
+                                <CardDescription>
+                                    Pela data da compra; parceladas entram com o
+                                    valor total no mês em que foram compradas.
+                                </CardDescription>
+                            )}
                             {isFiltered && (
                                 <CardDescription>
                                     Evolução apenas das categorias selecionadas
-                                    — não é o total do mês.
+                                    — não é o total do {scopeLabel}.
                                 </CardDescription>
                             )}
                         </CardHeader>
@@ -468,10 +517,9 @@ export default function Spending({ breakdown, categories }: SpendingProps) {
                                                 </p>
                                                 {entry.installment_label && (
                                                     <p className="text-xs text-muted-foreground">
-                                                        Parcela{' '}
-                                                        {
-                                                            entry.installment_label
-                                                        }
+                                                        {period === null
+                                                            ? `Parcela ${entry.installment_label}`
+                                                            : `Parcelada em ${entry.installment_label} (valor total)`}
                                                     </p>
                                                 )}
                                             </td>
