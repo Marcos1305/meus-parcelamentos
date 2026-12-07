@@ -30,3 +30,7 @@ it('desliga o modo thinking no ollama', function (): void {
     expect((new CategorizeExpenses)->providerOptions('ollama'))->toBe(['think' => false])
         ->and((new CategorizeExpenses)->providerOptions('anthropic'))->toBe([]);
 });
+
+it('desliga o raciocinio no servidor compativel com openai', function (): void {
+    expect((new CategorizeExpenses)->providerOptions('openai-compatible'))->toBe(['reasoning_effort' => 'none']);
+});
