@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Queue\Queueable;
 use Laravel\Ai\Responses\StructuredAgentResponse;
 use LogicException;
+use RuntimeException;
 
 /**
  * O job varre tudo que esta sem categoria em vez de receber a lista de ids da
@@ -178,15 +179,37 @@ class CategorizeExpensesJob implements ShouldBeUniqueUntilProcessing, ShouldQueu
             ));
         }
 
+        $answered = [];
+
         foreach ($response['items'] ?? [] as $item) {
-            $row = $indexed->get(((int) ($item['id'] ?? 0)) - 1);
+            $index = ((int) ($item['id'] ?? 0)) - 1;
+            $row = $indexed->get($index);
             $category = ExpenseCategory::tryFrom((string) ($item['category'] ?? ''));
 
-            if ($row === null || $category === null || $row->category_is_manual) {
+            if ($row === null || $category === null) {
                 continue;
             }
 
-            $row->update(['category' => $category]);
+            $answered[$index] = true;
+
+            if (! $row->category_is_manual) {
+                $row->update(['category' => $category]);
+            }
+        }
+
+        /**
+         * Resposta que nao cobre o lote inteiro e JSON valido, entao nada
+         * acima falha: sem esta checagem as linhas que faltaram ficariam sem
+         * categoria e a fila registraria sucesso. O que veio valido ja foi
+         * gravado; a nova tentativa so pega o que segue sem categoria.
+         */
+        if (count($answered) < $indexed->count()) {
+            throw new RuntimeException(sprintf(
+                'O modelo classificou %d de %d itens do lote para o usuario %d.',
+                count($answered),
+                $indexed->count(),
+                $this->userId,
+            ));
         }
     }
 }

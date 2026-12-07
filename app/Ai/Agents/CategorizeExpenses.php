@@ -77,6 +77,12 @@ class CategorizeExpenses implements Agent, HasProviderOptions, HasStructuredOutp
      * custa tokens, e o gateway do Ollama sobe a chave "think" para o topo do
      * corpo da requisicao.
      *
+     * No servidor compativel com OpenAI (LM Studio), modelos de raciocinio
+     * como o Qwen3 alem de lentos devolvem lote incompleto: depois de pensar,
+     * a saida presa ao schema fecha o array no primeiro item. "/no_think" e
+     * "chat_template_kwargs" nao desligam o raciocinio ali; "reasoning_effort"
+     * desliga.
+     *
      * O parametro chega como string do driver, nao como Lab: comparar contra o
      * caso do enum direto num match silenciaria a opcao sem erro nenhum.
      *
@@ -86,6 +92,10 @@ class CategorizeExpenses implements Agent, HasProviderOptions, HasStructuredOutp
     {
         $driver = $provider instanceof Lab ? $provider->value : $provider;
 
-        return $driver === Lab::Ollama->value ? ['think' => false] : [];
+        return match ($driver) {
+            Lab::Ollama->value => ['think' => false],
+            'openai-compatible' => ['reasoning_effort' => 'none'],
+            default => [],
+        };
     }
 }

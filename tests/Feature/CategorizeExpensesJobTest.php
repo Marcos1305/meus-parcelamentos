@@ -80,7 +80,7 @@ it('categoriza compras parceladas tambem', function (): void {
     expect($purchase->fresh()->category)->toBe(ExpenseCategory::Combustivel);
 });
 
-it('ignora categoria que nao existe no enum', function (): void {
+it('nao grava categoria que nao existe no enum e falha o lote', function (): void {
     $user = User::factory()->create();
     $cash = CashPurchase::factory()->forUser($user)->create(['description' => 'Loja Qualquer']);
 
@@ -88,9 +88,22 @@ it('ignora categoria que nao existe no enum', function (): void {
         ['items' => [['id' => 1, 'category' => 'criptomoedas']]],
     ]);
 
-    new CategorizeExpensesJob($user->id)->handle();
+    expect(fn () => new CategorizeExpensesJob($user->id)->handle())->toThrow(RuntimeException::class)
+        ->and($cash->fresh()->category)->toBeNull();
+});
 
-    expect($cash->fresh()->category)->toBeNull();
+it('grava o que veio e falha quando o modelo nao responde o lote inteiro', function (): void {
+    $user = User::factory()->create();
+    $answered = CashPurchase::factory()->forUser($user)->create(['description' => 'Supermercado Extra']);
+    $missing = CashPurchase::factory()->forUser($user)->create(['description' => 'Posto Ipiranga']);
+
+    CategorizeExpenses::fake([
+        ['items' => [['id' => 1, 'category' => 'mercado']]],
+    ]);
+
+    expect(fn () => new CategorizeExpensesJob($user->id)->handle())->toThrow(RuntimeException::class, '1 de 2')
+        ->and($answered->fresh()->category)->toBe(ExpenseCategory::Mercado)
+        ->and($missing->fresh()->category)->toBeNull();
 });
 
 it('descarta id fora da faixa do lote em vez de escrever na linha errada', function (): void {
@@ -103,9 +116,8 @@ it('descarta id fora da faixa do lote em vez de escrever na linha errada', funct
         ['items' => [['id' => 0, 'category' => 'mercado'], ['id' => 2, 'category' => 'combustivel']]],
     ]);
 
-    new CategorizeExpensesJob($user->id)->handle();
-
-    expect($cash->fresh()->category)->toBeNull();
+    expect(fn () => new CategorizeExpensesJob($user->id)->handle())->toThrow(RuntimeException::class)
+        ->and($cash->fresh()->category)->toBeNull();
 });
 
 it('nao toca em compras de outro usuario', function (): void {
