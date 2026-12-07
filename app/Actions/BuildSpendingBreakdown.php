@@ -5,10 +5,15 @@ namespace App\Actions;
 use App\Enums\ExpenseCategory;
 use App\Models\CashPurchase;
 use App\Models\Installment;
+use App\Models\Purchase;
 use App\Models\User;
 use Carbon\CarbonImmutable;
-use Illuminate\Support\Collection;
 
+/**
+ * @phpstan-type SpendingEntry array{id: int, kind: string, description: string, amount_cents: int, purchased_at: string, installment_label: string|null, category: string|null, category_is_manual: bool, card_name: string}
+ * @phpstan-type SpendingRow array{date: CarbonImmutable, category: ExpenseCategory|null, amount_cents: int, entry: SpendingEntry}
+ * @phpstan-type CategoryTotal array{category: string, label: string, color: string, total_cents: int}
+ */
 class BuildSpendingBreakdown
 {
     /**
@@ -45,32 +50,45 @@ class BuildSpendingBreakdown
     private const UNCATEGORIZED_COLOR = '#898781';
 
     /**
-     * Regime de caixa: o mes de um gasto e o mes em que a fatura o cobrou. Para
-     * a compra a vista isso e o billed_at, gravado na importacao; para a
-     * parcelada e o vencimento da parcela. Usar a data da compra para uma e o
-     * vencimento para a outra erraria os dois meses na virada do ano.
+     * Sem periodo, vale o regime de caixa: o mes de um gasto e o mes em que a
+     * fatura o cobrou. Para a compra a vista isso e o billed_at, gravado na
+     * importacao; para a parcelada e o vencimento da parcela. Usar a data da
+     * compra para uma e o vencimento para a outra erraria os dois meses na
+     * virada do ano.
+     *
+     * Com periodo ($from e $until), vale a data da compra, como no export CSV:
+     * o billed_at e o vencimento da fatura, entao um intervalo por dia sobre
+     * ele so escolheria faturas inteiras. A compra parcelada entra uma vez,
+     * com o valor total, porque a compra aconteceu uma vez, naquele dia. Por
+     * isso o total de um periodo nao fecha com a soma dos meses equivalentes
+     * no regime de caixa. A serie do grafico passa a cobrir os meses do
+     * periodo, agrupados pela mesma data da compra.
+     *
+     * Os dois modos viram a mesma lista de linhas (data, categoria, valor,
+     * entrada da lista), e todo o resto — somas por categoria, serie,
+     * lista, filtro e busca — enxerga so essa lista. E isso que mantem as
+     * regras abaixo iguais nos dois modos.
      *
      * O balde "sem categoria" entra em categories() e months() como qualquer
      * outro membro da soma, nao como excecao: caso contrario o total exibido
      * fica menor que o total real por exatamente o que ainda nao foi
      * classificado, e isso e indistinguivel de uma queda de gasto de verdade
-     * no grafico dos ultimos 12 meses.
+     * no grafico.
      *
      * O filtro de categoria (categoryFilter) restringe os quatro blocos de
      * saida (categories, months, entries e o par uncategorized_*) ao mesmo
-     * subconjunto: em vez de recalcular cada bloco com uma condicao propria,
-     * as colecoes $cash e $installments sao filtradas uma unica vez antes de
-     * alimentar os mesmos metodos usados no caminho sem filtro. E assim que a
-     * garantia de reconciliacao (barras + balde fecham o total exibido) se
-     * mantem verdadeira tambem sob filtro — o "total exibido" passa a ser o
-     * total do subconjunto filtrado, nao o total do mes.
+     * subconjunto: as linhas sao filtradas uma unica vez antes de alimentar os
+     * mesmos metodos usados no caminho sem filtro. E assim que a garantia de
+     * reconciliacao (barras + balde fecham o total exibido) se mantem
+     * verdadeira tambem sob filtro — o "total exibido" passa a ser o total do
+     * subconjunto filtrado.
      *
-     * available_categories nao usa as colecoes filtradas: ele lista as
-     * categorias com gasto no mes a partir das colecoes originais, para que os
-     * chips de filtro da tela ofereçam todas as opcoes com gasto no mes, nao
-     * so as que sobrevivem ao filtro atual (senao o usuario nunca conseguiria
-     * ampliar a selecao). A excecao e a categoria hoje filtrada que zerou no
-     * mes: ela e adicionada de volta com total zero para o usuario conseguir
+     * available_categories nao usa as linhas filtradas: ele lista as
+     * categorias com gasto no mes (ou periodo) a partir das linhas originais,
+     * para que os chips de filtro da tela ofereçam todas as opcoes, nao so as
+     * que sobrevivem ao filtro atual (senao o usuario nunca conseguiria
+     * ampliar a selecao). A excecao e a categoria hoje filtrada que zerou: ela
+     * e adicionada de volta com total zero para o usuario conseguir
      * desmarca-la.
      *
      * A busca livre e a excecao deliberada a tudo isso: ela entra so em
@@ -83,54 +101,74 @@ class BuildSpendingBreakdown
      * @param  string  $search  termo livre casado contra a descricao; vazio significa "sem busca"
      * @param  string  $sort  coluna de ordenacao ja validada pelo controller (self::SORTABLE_COLUMNS)
      * @param  string  $direction  'asc' ou 'desc', ja validada pelo controller
+     * @param  CarbonImmutable|null  $from  inicio do periodo, inclusivo; informado junto com $until ou nenhum dos dois
+     * @param  CarbonImmutable|null  $until  fim do periodo, inclusivo
      * @return array{
      *   month: string,
-     *   categories: array<int, array{category: string, label: string, color: string, total_cents: int}>,
+     *   period: array{from: string, until: string}|null,
+     *   categories: array<int, CategoryTotal>,
      *   months: array<int, array{month: string, totals: array<string, int>}>,
-     *   entries: array<int, array{id: int, kind: string, description: string, amount_cents: int, purchased_at: string, installment_label: string|null, category: string|null, category_is_manual: bool, card_name: string}>,
+     *   entries: array<int, SpendingEntry>,
      *   uncategorized_count: int,
      *   uncategorized_total_cents: int,
      *   uncategorized_color: string,
      *   active_categories: array<int, string>,
-     *   available_categories: array<int, array{category: string, label: string, color: string, total_cents: int}>,
+     *   available_categories: array<int, CategoryTotal>,
      *   search: string,
      *   sort: string,
      *   direction: string,
      * }
      */
-    public function handle(User $user, CarbonImmutable $month, int $months = 12, array $categoryFilter = [], string $search = '', string $sort = 'valor', string $direction = 'desc'): array
-    {
+    public function handle(
+        User $user,
+        CarbonImmutable $month,
+        int $months = 12,
+        array $categoryFilter = [],
+        string $search = '',
+        string $sort = 'valor',
+        string $direction = 'desc',
+        ?CarbonImmutable $from = null,
+        ?CarbonImmutable $until = null,
+    ): array {
         $start = $month->startOfMonth();
-        $seriesStart = $start->subMonths($months - 1);
 
-        $cashAll = CashPurchase::query()
-            ->forUser($user)
-            ->with('card:id,name')
-            ->whereDate('billed_at', '>=', $seriesStart->toDateString())
-            ->whereDate('billed_at', '<=', $start->endOfMonth()->toDateString())
-            ->get();
+        if ($from !== null && $until !== null) {
+            $focusStart = $from->startOfDay();
+            $focusEnd = $until->endOfDay();
+            $seriesStart = $from->startOfMonth();
+            $seriesMonths = (int) $seriesStart->diffInMonths($until->startOfMonth()) + 1;
+            $rows = $this->rowsByPurchaseDate($user, $focusStart, $focusEnd);
+        } else {
+            $focusStart = $start;
+            $focusEnd = $start->endOfMonth();
+            $seriesStart = $start->subMonths($months - 1);
+            $seriesMonths = $months;
+            $rows = $this->rowsByBillingDate($user, $seriesStart, $focusEnd);
+        }
 
-        $installmentsAll = Installment::query()
-            ->forUser($user)
-            ->with('purchase:id,card_id,description,installments_count,category,category_is_manual', 'purchase.card:id,name')
-            ->whereDate('due_date', '>=', $seriesStart->toDateString())
-            ->whereDate('due_date', '<=', $start->endOfMonth()->toDateString())
-            ->get();
+        $filteredRows = $categoryFilter === []
+            ? $rows
+            : array_values(array_filter(
+                $rows,
+                fn (array $row): bool => in_array($row['category']->value ?? self::UNCATEGORIZED_CATEGORY, $categoryFilter, true),
+            ));
 
-        [$cash, $installments] = $categoryFilter === []
-            ? [$cashAll, $installmentsAll]
-            : $this->applyCategoryFilter($cashAll, $installmentsAll, $categoryFilter);
+        $focusRows = $this->between($filteredRows, $focusStart, $focusEnd);
+        $uncategorizedRows = array_filter($focusRows, fn (array $row): bool => $row['category'] === null);
 
         return [
             'month' => $start->format('Y-m'),
-            'categories' => $this->categories($cash, $installments, $start),
-            'months' => $this->series($cash, $installments, $seriesStart, $months),
-            'entries' => $this->entries($cash, $installments, $start, $search, $sort, $direction),
-            'uncategorized_count' => $this->uncategorizedCount($cash, $installments, $start),
-            'uncategorized_total_cents' => $this->uncategorizedTotalCents($cash, $installments, $start),
+            'period' => $from !== null && $until !== null
+                ? ['from' => $from->toDateString(), 'until' => $until->toDateString()]
+                : null,
+            'categories' => $this->categories($focusRows),
+            'months' => $this->series($filteredRows, $seriesStart, $seriesMonths),
+            'entries' => $this->entries($focusRows, $search, $sort, $direction),
+            'uncategorized_count' => count($uncategorizedRows),
+            'uncategorized_total_cents' => array_sum(array_column($uncategorizedRows, 'amount_cents')),
             'uncategorized_color' => self::UNCATEGORIZED_COLOR,
             'active_categories' => $categoryFilter,
-            'available_categories' => $this->availableCategories($cashAll, $installmentsAll, $start, $categoryFilter),
+            'available_categories' => $this->availableCategories($this->between($rows, $focusStart, $focusEnd), $categoryFilter),
             'search' => $search,
             'sort' => $sort,
             'direction' => $direction,
@@ -138,39 +176,142 @@ class BuildSpendingBreakdown
     }
 
     /**
-     * @param  Collection<int, CashPurchase>  $cash
-     * @param  Collection<int, Installment>  $installments
-     * @param  array<int, string>  $categoryFilter
-     * @return array{0: Collection<int, CashPurchase>, 1: Collection<int, Installment>}
+     * Regime de caixa: a vista pelo billed_at, parcelada pela parcela que
+     * vence no mes.
+     *
+     * @return array<int, SpendingRow>
      */
-    private function applyCategoryFilter(Collection $cash, Collection $installments, array $categoryFilter): array
+    private function rowsByBillingDate(User $user, CarbonImmutable $from, CarbonImmutable $until): array
     {
-        $filteredCash = $cash
-            ->filter(fn (CashPurchase $purchase): bool => in_array($purchase->category->value ?? self::UNCATEGORIZED_CATEGORY, $categoryFilter, true))
-            ->values();
+        $cash = CashPurchase::query()
+            ->forUser($user)
+            ->with('card:id,name')
+            ->whereDate('billed_at', '>=', $from->toDateString())
+            ->whereDate('billed_at', '<=', $until->toDateString())
+            ->get()
+            ->map(fn (CashPurchase $purchase): array => $this->cashRow($purchase, $purchase->billed_at));
 
-        $filteredInstallments = $installments
-            ->filter(fn (Installment $installment): bool => in_array($installment->purchase->category->value ?? self::UNCATEGORIZED_CATEGORY, $categoryFilter, true))
-            ->values();
+        $installments = Installment::query()
+            ->forUser($user)
+            ->with('purchase:id,card_id,description,installments_count,category,category_is_manual', 'purchase.card:id,name')
+            ->whereDate('due_date', '>=', $from->toDateString())
+            ->whereDate('due_date', '<=', $until->toDateString())
+            ->get()
+            ->map(function (Installment $installment): array {
+                $purchase = $installment->purchase;
 
-        return [$filteredCash, $filteredInstallments];
+                return [
+                    'date' => $installment->due_date,
+                    'category' => $purchase->category,
+                    'amount_cents' => $installment->amount_cents,
+                    'entry' => [
+                        'id' => $purchase->id,
+                        'kind' => 'purchase',
+                        'description' => $purchase->description,
+                        'amount_cents' => $installment->amount_cents,
+                        'purchased_at' => $installment->due_date->toDateString(),
+                        'installment_label' => "{$installment->number}/{$purchase->installments_count}",
+                        'category' => $purchase->category?->value,
+                        'category_is_manual' => $purchase->category_is_manual,
+                        'card_name' => $purchase->card->name,
+                    ],
+                ];
+            });
+
+        return [...$cash->all(), ...$installments->all()];
     }
 
     /**
-     * Opcoes dos chips de filtro: as categorias com gasto no mes (calculadas
-     * sem filtro), acrescidas de qualquer categoria do filtro atual que nao
-     * tenha sobrado nessa lista porque zerou no mes. Sem essa excecao, trocar
-     * de mes com um filtro ativo poderia fazer o chip selecionado sumir da
-     * tela e o usuario ficaria sem forma de desmarca-lo.
+     * Data da compra: a vista pelo purchased_at e a parcelada inteira, pelo
+     * valor total, no dia em que foi comprada.
      *
-     * @param  Collection<int, CashPurchase>  $cashAll
-     * @param  Collection<int, Installment>  $installmentsAll
-     * @param  array<int, string>  $categoryFilter
-     * @return array<int, array{category: string, label: string, color: string, total_cents: int}>
+     * @return array<int, SpendingRow>
      */
-    private function availableCategories(Collection $cashAll, Collection $installmentsAll, CarbonImmutable $month, array $categoryFilter): array
+    private function rowsByPurchaseDate(User $user, CarbonImmutable $from, CarbonImmutable $until): array
     {
-        $options = $this->categories($cashAll, $installmentsAll, $month);
+        $cash = CashPurchase::query()
+            ->forUser($user)
+            ->with('card:id,name')
+            ->whereDate('purchased_at', '>=', $from->toDateString())
+            ->whereDate('purchased_at', '<=', $until->toDateString())
+            ->get()
+            ->map(fn (CashPurchase $purchase): array => $this->cashRow($purchase, $purchase->purchased_at));
+
+        $purchases = Purchase::query()
+            ->forUser($user)
+            ->with('card:id,name')
+            ->whereDate('purchased_at', '>=', $from->toDateString())
+            ->whereDate('purchased_at', '<=', $until->toDateString())
+            ->get()
+            ->map(fn (Purchase $purchase): array => [
+                'date' => $purchase->purchased_at,
+                'category' => $purchase->category,
+                'amount_cents' => $purchase->total_amount_cents,
+                'entry' => [
+                    'id' => $purchase->id,
+                    'kind' => 'purchase',
+                    'description' => $purchase->description,
+                    'amount_cents' => $purchase->total_amount_cents,
+                    'purchased_at' => $purchase->purchased_at->toDateString(),
+                    'installment_label' => "{$purchase->installments_count}x",
+                    'category' => $purchase->category?->value,
+                    'category_is_manual' => $purchase->category_is_manual,
+                    'card_name' => $purchase->card->name,
+                ],
+            ]);
+
+        return [...$cash->all(), ...$purchases->all()];
+    }
+
+    /**
+     * @return SpendingRow
+     */
+    private function cashRow(CashPurchase $purchase, CarbonImmutable $date): array
+    {
+        return [
+            'date' => $date,
+            'category' => $purchase->category,
+            'amount_cents' => $purchase->amount_cents,
+            'entry' => [
+                'id' => $purchase->id,
+                'kind' => 'cash',
+                'description' => $purchase->description,
+                'amount_cents' => $purchase->amount_cents,
+                'purchased_at' => $purchase->purchased_at->toDateString(),
+                'installment_label' => null,
+                'category' => $purchase->category?->value,
+                'category_is_manual' => $purchase->category_is_manual,
+                'card_name' => $purchase->card->name,
+            ],
+        ];
+    }
+
+    /**
+     * @param  array<int, SpendingRow>  $rows
+     * @return array<int, SpendingRow>
+     */
+    private function between(array $rows, CarbonImmutable $from, CarbonImmutable $until): array
+    {
+        return array_values(array_filter(
+            $rows,
+            fn (array $row): bool => $row['date']->betweenIncluded($from, $until),
+        ));
+    }
+
+    /**
+     * Opcoes dos chips de filtro: as categorias com gasto (calculadas sem
+     * filtro), acrescidas de qualquer categoria do filtro atual que nao tenha
+     * sobrado nessa lista porque zerou. Sem essa excecao, trocar de mes com um
+     * filtro ativo poderia fazer o chip selecionado sumir da tela e o usuario
+     * ficaria sem forma de desmarca-lo.
+     *
+     * @param  array<int, SpendingRow>  $rows
+     * @param  array<int, string>  $categoryFilter
+     * @return array<int, CategoryTotal>
+     */
+    private function availableCategories(array $rows, array $categoryFilter): array
+    {
+        $options = $this->categories($rows);
 
         $present = array_column($options, 'category');
 
@@ -191,25 +332,18 @@ class BuildSpendingBreakdown
     }
 
     /**
-     * A lista traz so as categorias com gasto no mes: uma barra de zero nao
-     * comunica nada e polui a legenda. O balde "sem categoria" segue a mesma
-     * regra — so aparece quando ha algo nao classificado no mes — mas entra na
-     * mesma soma e no mesmo arsort das categorias reais, e nao num ramo a
-     * parte, para que a barra ordenada por valor continue batendo com o total
-     * de verdade do mes.
+     * A lista traz so as categorias com gasto: uma barra de zero nao comunica
+     * nada e polui a legenda. O balde "sem categoria" segue a mesma regra — so
+     * aparece quando ha algo nao classificado — mas entra na mesma soma e no
+     * mesmo arsort das categorias reais, e nao num ramo a parte, para que a
+     * barra ordenada por valor continue batendo com o total de verdade.
      *
-     * @param  Collection<int, CashPurchase>  $cash
-     * @param  Collection<int, Installment>  $installments
-     * @return array<int, array{category: string, label: string, color: string, total_cents: int}>
+     * @param  array<int, SpendingRow>  $rows
+     * @return array<int, CategoryTotal>
      */
-    private function categories(Collection $cash, Collection $installments, CarbonImmutable $month): array
+    private function categories(array $rows): array
     {
-        $totals = [];
-
-        foreach ($this->inMonth($cash, $installments, $month) as [$category, $amountCents]) {
-            $key = $category->value ?? self::UNCATEGORIZED_CATEGORY;
-            $totals[$key] = ($totals[$key] ?? 0) + $amountCents;
-        }
+        $totals = $this->totalsByCategory($rows);
 
         arsort($totals);
 
@@ -228,30 +362,42 @@ class BuildSpendingBreakdown
     /**
      * O balde "sem categoria" entra em totals() sob a chave
      * self::UNCATEGORIZED_CATEGORY, junto das categorias reais: e assim que o
-     * grafico empilhado de 12 meses recebe a altura certa mesmo quando parte
-     * do mes ainda nao foi classificada, em vez de renderizar esse mes como se
-     * fosse mais barato que os vizinhos.
+     * grafico empilhado recebe a altura certa mesmo quando parte do mes ainda
+     * nao foi classificada, em vez de renderizar esse mes como se fosse mais
+     * barato que os vizinhos.
      *
-     * @param  Collection<int, CashPurchase>  $cash
-     * @param  Collection<int, Installment>  $installments
+     * @param  array<int, SpendingRow>  $rows
      * @return array<int, array{month: string, totals: array<string, int>}>
      */
-    private function series(Collection $cash, Collection $installments, CarbonImmutable $seriesStart, int $months): array
+    private function series(array $rows, CarbonImmutable $seriesStart, int $months): array
     {
         return array_map(
-            function (int $offset) use ($cash, $installments, $seriesStart): array {
+            function (int $offset) use ($rows, $seriesStart): array {
                 $month = $seriesStart->addMonths($offset);
-                $totals = [];
 
-                foreach ($this->inMonth($cash, $installments, $month) as [$category, $amountCents]) {
-                    $key = $category->value ?? self::UNCATEGORIZED_CATEGORY;
-                    $totals[$key] = ($totals[$key] ?? 0) + $amountCents;
-                }
-
-                return ['month' => $month->format('Y-m'), 'totals' => $totals];
+                return [
+                    'month' => $month->format('Y-m'),
+                    'totals' => $this->totalsByCategory($this->between($rows, $month, $month->endOfMonth())),
+                ];
             },
             range(0, $months - 1),
         );
+    }
+
+    /**
+     * @param  array<int, SpendingRow>  $rows
+     * @return array<string, int>
+     */
+    private function totalsByCategory(array $rows): array
+    {
+        $totals = [];
+
+        foreach ($rows as $row) {
+            $key = $row['category']->value ?? self::UNCATEGORIZED_CATEGORY;
+            $totals[$key] = ($totals[$key] ?? 0) + $row['amount_cents'];
+        }
+
+        return $totals;
     }
 
     /**
@@ -263,55 +409,16 @@ class BuildSpendingBreakdown
      * nome"): "Item 10" antes de "Item 2" numa, depois na outra, sem o
      * usuario ter como saber qual tela usa qual regra.
      *
-     * @param  Collection<int, CashPurchase>  $cash
-     * @param  Collection<int, Installment>  $installments
+     * @param  array<int, SpendingRow>  $rows
      * @param  string  $search  termo ja normalizado pelo controller; vazio significa "sem busca"
      * @param  string  $sort  coluna de ordenacao (self::SORTABLE_COLUMNS); em 'categoria', o gasto sem
      *                        categoria vai sempre para o fim da lista, em asc e em desc — ver compareCategories()
      * @param  string  $direction  'asc' ou 'desc'
-     * @return array<int, array{id: int, kind: string, description: string, amount_cents: int, purchased_at: string, installment_label: string|null, category: string|null, category_is_manual: bool, card_name: string}>
+     * @return array<int, SpendingEntry>
      */
-    private function entries(Collection $cash, Collection $installments, CarbonImmutable $month, string $search = '', string $sort = 'valor', string $direction = 'desc'): array
+    private function entries(array $rows, string $search = '', string $sort = 'valor', string $direction = 'desc'): array
     {
-        $entries = [];
-
-        foreach ($cash as $purchase) {
-            if (! $purchase->billed_at->isSameMonth($month, true)) {
-                continue;
-            }
-
-            $entries[] = [
-                'id' => $purchase->id,
-                'kind' => 'cash',
-                'description' => $purchase->description,
-                'amount_cents' => $purchase->amount_cents,
-                'purchased_at' => $purchase->purchased_at->toDateString(),
-                'installment_label' => null,
-                'category' => $purchase->category?->value,
-                'category_is_manual' => $purchase->category_is_manual,
-                'card_name' => $purchase->card->name,
-            ];
-        }
-
-        foreach ($installments as $installment) {
-            if (! $installment->due_date->isSameMonth($month, true)) {
-                continue;
-            }
-
-            $purchase = $installment->purchase;
-
-            $entries[] = [
-                'id' => $purchase->id,
-                'kind' => 'purchase',
-                'description' => $purchase->description,
-                'amount_cents' => $installment->amount_cents,
-                'purchased_at' => $installment->due_date->toDateString(),
-                'installment_label' => "{$installment->number}/{$purchase->installments_count}",
-                'category' => $purchase->category?->value,
-                'category_is_manual' => $purchase->category_is_manual,
-                'card_name' => $purchase->card->name,
-            ];
-        }
+        $entries = array_column($rows, 'entry');
 
         if ($search !== '') {
             $needle = mb_strtolower($search);
@@ -361,70 +468,5 @@ class BuildSpendingBreakdown
             ExpenseCategory::from($a)->label(),
             ExpenseCategory::from($b)->label(),
         );
-    }
-
-    /**
-     * @param  Collection<int, CashPurchase>  $cash
-     * @param  Collection<int, Installment>  $installments
-     */
-    private function uncategorizedCount(Collection $cash, Collection $installments, CarbonImmutable $month): int
-    {
-        $count = 0;
-
-        foreach ($this->inMonth($cash, $installments, $month) as [$category]) {
-            if ($category === null) {
-                $count++;
-            }
-        }
-
-        return $count;
-    }
-
-    /**
-     * Contraparte em valor de uncategorizedCount(): a contagem sozinha nao diz
-     * quanto dinheiro esta faltando classificar, e e essa cifra que o alerta
-     * da tela e o balde "sem categoria" dos dois graficos precisam mostrar.
-     *
-     * @param  Collection<int, CashPurchase>  $cash
-     * @param  Collection<int, Installment>  $installments
-     */
-    private function uncategorizedTotalCents(Collection $cash, Collection $installments, CarbonImmutable $month): int
-    {
-        $total = 0;
-
-        foreach ($this->inMonth($cash, $installments, $month) as [$category, $amountCents]) {
-            if ($category === null) {
-                $total += $amountCents;
-            }
-        }
-
-        return $total;
-    }
-
-    /**
-     * Achata os dois tipos numa lista de (categoria, valor) do mes pedido, que
-     * e a unica forma em que as somas os enxergam.
-     *
-     * @param  Collection<int, CashPurchase>  $cash
-     * @param  Collection<int, Installment>  $installments
-     * @return array<int, array{0: ExpenseCategory|null, 1: int}>
-     */
-    private function inMonth(Collection $cash, Collection $installments, CarbonImmutable $month): array
-    {
-        $rows = [];
-
-        foreach ($cash as $purchase) {
-            if ($purchase->billed_at->isSameMonth($month, true)) {
-                $rows[] = [$purchase->category, $purchase->amount_cents];
-            }
-        }
-
-        foreach ($installments as $installment) {
-            if ($installment->due_date->isSameMonth($month, true)) {
-                $rows[] = [$installment->purchase->category, $installment->amount_cents];
-            }
-        }
-
-        return $rows;
     }
 }

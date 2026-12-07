@@ -97,8 +97,19 @@ export type SpendingEntry = {
     card_name: string;
 };
 
+export type SpendingPeriod = {
+    from: string;
+    until: string;
+};
+
 export type SpendingBreakdown = {
     month: string;
+    /**
+     * Periodo personalizado ja validado pelo servidor. Quando presente,
+     * substitui o mes: as compras entram pela data da compra, a parcelada
+     * com o valor total, e `months` cobre os meses do periodo.
+     */
+    period: SpendingPeriod | null;
     categories: SpendingCategoryTotal[];
     months: SpendingMonthTotals[];
     entries: SpendingEntry[];

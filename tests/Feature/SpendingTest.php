@@ -401,3 +401,115 @@ it('a ordenacao sobrevive a troca de mes', function (): void {
             ->where('breakdown.month', '2026-06')
             ->where('breakdown.entries.0.description', 'Abacate'));
 });
+
+it('filtra pelo periodo informado usando a data da compra', function (): void {
+    $user = User::factory()->create();
+    $card = Card::factory()->for($user)->create(['closing_day' => 1, 'due_day' => 10]);
+
+    CashPurchase::factory()->for($card)->create([
+        'description' => 'Dentro',
+        'amount_cents' => 100_00,
+        'purchased_at' => '2026-03-05',
+        'billed_at' => '2026-04-10',
+        'category' => ExpenseCategory::Mercado,
+    ]);
+    CashPurchase::factory()->for($card)->create([
+        'description' => 'Fora',
+        'amount_cents' => 900_00,
+        'purchased_at' => '2026-02-28',
+        'billed_at' => '2026-03-10',
+        'category' => ExpenseCategory::Mercado,
+    ]);
+    Purchase::factory()->for($card)->parcelada(10)->create([
+        'description' => 'Sofa',
+        'total_amount_cents' => 4_000_00,
+        'purchased_at' => '2026-04-20',
+        'category' => ExpenseCategory::Casa,
+    ]);
+
+    $this->actingAs($user)
+        ->get(route('spending.index', ['de' => '2026-03-01', 'ate' => '2026-04-30']))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->where('breakdown.period', ['from' => '2026-03-01', 'until' => '2026-04-30'])
+            ->has('breakdown.entries', 2)
+            ->where('breakdown.categories.0.category', 'casa')
+            ->where('breakdown.categories.0.total_cents', 4_000_00)
+            ->where('breakdown.categories.1.category', 'mercado')
+            ->where('breakdown.categories.1.total_cents', 100_00)
+            ->where('breakdown.months', [
+                ['month' => '2026-03', 'totals' => ['mercado' => 100_00]],
+                ['month' => '2026-04', 'totals' => ['casa' => 4_000_00]],
+            ]));
+});
+
+it('lista a compra parcelada do periodo uma vez, com o valor total', function (): void {
+    $user = User::factory()->create();
+    $card = Card::factory()->for($user)->create(['closing_day' => 1, 'due_day' => 10]);
+
+    Purchase::factory()->for($card)->parcelada(10)->create([
+        'description' => 'Sofa',
+        'total_amount_cents' => 4_000_00,
+        'purchased_at' => '2026-04-20',
+    ]);
+
+    $this->actingAs($user)
+        ->get(route('spending.index', ['de' => '2026-04-20', 'ate' => '2026-04-20']))
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->has('breakdown.entries', 1)
+            ->where('breakdown.entries.0.kind', 'purchase')
+            ->where('breakdown.entries.0.amount_cents', 4_000_00)
+            ->where('breakdown.entries.0.purchased_at', '2026-04-20')
+            ->where('breakdown.entries.0.installment_label', '10x')
+            ->where('breakdown.uncategorized_count', 1)
+            ->where('breakdown.uncategorized_total_cents', 4_000_00));
+});
+
+it('combina o periodo com o filtro de categoria', function (): void {
+    $user = User::factory()->create();
+    $card = Card::factory()->for($user)->create();
+
+    CashPurchase::factory()->for($card)->create([
+        'purchased_at' => '2026-03-05',
+        'category' => ExpenseCategory::Mercado,
+    ]);
+    CashPurchase::factory()->for($card)->create([
+        'purchased_at' => '2026-03-06',
+        'category' => ExpenseCategory::Casa,
+    ]);
+
+    $this->actingAs($user)
+        ->get(route('spending.index', ['de' => '2026-03-01', 'ate' => '2026-03-31', 'categorias' => 'casa']))
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->has('breakdown.entries', 1)
+            ->where('breakdown.entries.0.category', 'casa')
+            ->has('breakdown.available_categories', 2)
+            ->has('breakdown.months', 1));
+});
+
+it('sem periodo, o periodo sai nulo e vale o mes', function (): void {
+    $this->actingAs(User::factory()->create())
+        ->get(route('spending.index', ['mes' => '2026-03']))
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->where('breakdown.period', null)
+            ->has('breakdown.months', 12));
+});
+
+it('recusa periodo invalido e volta para a tela sem ele, mantendo os outros filtros', function (array $period, string $field): void {
+    $this->actingAs(User::factory()->create())
+        ->get(route('spending.index', ['mes' => '2026-03', 'busca' => 'pao', ...$period]))
+        ->assertRedirect(route('spending.index', ['mes' => '2026-03', 'busca' => 'pao']))
+        ->assertSessionHasErrors($field);
+})->with([
+    'fim antes do inicio' => [['de' => '2026-03-10', 'ate' => '2026-03-01'], 'ate'],
+    'so o inicio' => [['de' => '2026-03-10'], 'ate'],
+    'so o fim' => [['ate' => '2026-03-10'], 'de'],
+    'data malformada' => [['de' => '10/03/2026', 'ate' => '2026-03-20'], 'de'],
+    'data inexistente' => [['de' => '2026-02-30', 'ate' => '2026-03-20'], 'de'],
+]);
+
+it('explica em portugues por que o periodo foi recusado', function (): void {
+    $this->actingAs(User::factory()->create())
+        ->get(route('spending.index', ['de' => '2026-03-10', 'ate' => '2026-03-01']))
+        ->assertSessionHasErrors(['ate' => 'A data final precisa ser igual ou posterior à inicial.']);
+});

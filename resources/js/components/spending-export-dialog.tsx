@@ -13,37 +13,29 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import spending from '@/routes/spending';
+import type { SpendingPeriod } from '@/types';
 
 type SpendingExportDialogProps = {
-    month: string;
+    defaultPeriod: SpendingPeriod;
 };
-
-function monthBounds(month: string): { from: string; until: string } {
-    const [year, monthNumber] = month.split('-').map(Number);
-    const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
-
-    return {
-        from: `${month}-01`,
-        until: `${month}-${String(lastDay).padStart(2, '0')}`,
-    };
-}
 
 /**
  * O download sai de um form GET nativo, e nao de uma visita do Inertia: a
  * resposta e um anexo, que o navegador baixa sem sair da pagina.
  */
-export function SpendingExportDialog({ month }: SpendingExportDialogProps) {
+export function SpendingExportDialog({
+    defaultPeriod,
+}: SpendingExportDialogProps) {
     const [open, setOpen] = useState(false);
     const [from, setFrom] = useState('');
     const [until, setUntil] = useState('');
 
-    // O periodo volta ao mes em tela sempre que o dialogo abre, para que o
-    // padrao acompanhe a navegacao entre meses.
+    // O periodo volta ao que esta em tela (mes ou periodo personalizado)
+    // sempre que o dialogo abre, para que o padrao acompanhe a navegacao.
     function toggle(next: boolean) {
         if (next) {
-            const bounds = monthBounds(month);
-            setFrom(bounds.from);
-            setUntil(bounds.until);
+            setFrom(defaultPeriod.from);
+            setUntil(defaultPeriod.until);
         }
 
         setOpen(next);
